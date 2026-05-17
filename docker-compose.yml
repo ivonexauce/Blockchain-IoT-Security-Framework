@@ -1,0 +1,76 @@
+services:
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0
+    container_name: iot-mqtt-broker
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mqtt_broker/mosquitto.conf:/mosquitto/config/mosquitto.conf
+    networks:
+      - iot-net
+    restart: unless-stopped
+
+  hardhat-node:
+    image: node:22-alpine
+    container_name: ethereum-hardhat
+    working_dir: /app
+    ports:
+      - "8545:8545"
+    volumes:
+      - ./contracts:/app/contracts
+      - ./hardhat.config.js:/app/hardhat.config.js
+    command: sh -c "npm init -y && npm install hardhat@2.22.0 && npx hardhat node --hostname 0.0.0.0"
+    networks:
+      - iot-net
+    restart: unless-stopped
+
+  iot-simulator:
+    build: .
+    container_name: iot-simulator
+    command: python -u iot_simulator/device_factory.py
+    environment:
+      - BROKER_HOST=mqtt-broker
+      - BROKER_PORT=1883
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - mqtt-broker
+    networks:
+      - iot-net
+    restart: unless-stopped
+
+  anomaly-detector:
+    build: .
+    container_name: ai-anomaly-detector
+    command: python -u ai_anomaly/isolation_forest.py
+    environment:
+      - BROKER_HOST=mqtt-broker
+      - BROKER_PORT=1883
+      - ETH_RPC=http://hardhat-node:8545
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      - mqtt-broker
+      - hardhat-node
+    networks:
+      - iot-net
+    restart: unless-stopped
+
+  dashboard:
+    build: .
+    container_name: iot-dashboard
+    command: streamlit run dashboard/app.py --server.port=8501 --server.address=0.0.0.0
+    ports:
+      - "8501:8501"
+    environment:
+      - BROKER_HOST=mqtt-broker
+      - ETH_RPC=http://hardhat-node:8545
+    depends_on:
+      - mqtt-broker
+      - anomaly-detector
+    networks:
+      - iot-net
+    restart: unless-stopped
+
+networks:
+  iot-net:
+    driver: bridge
